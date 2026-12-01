@@ -1,0 +1,89 @@
+# Check total_rows, unique_users, missing_ids,first and last signups,otehr missing values
+SELECT
+  COUNT(*) AS total_rows,
+  COUNT(DISTINCT user_id) AS unique_users,
+  COUNTIF(user_id IS NULL) AS missing_user_ids,
+  MIN(created_date) AS first_signup_date,
+  MAX(created_date) AS last_signup_date,
+  COUNTIF(created_date IS NULL) AS missing_signup_dates,
+  COUNTIF(country IS NULL OR TRIM(country) = '') AS missing_country,
+  COUNTIF(plan IS NULL OR TRIM(plan) = '') AS missing_plan
+FROM `neo-bank-customer-analysis.neo_bank.users`;
+
+# Check country codes and user counts by country
+SELECT
+  country,
+  COUNT(*) AS user_count,
+  CASE
+    WHEN REGEXP_CONTAINS(country, r'^[A-Z]{2}$') THEN 'Expected format'
+    ELSE 'Review format'
+  END AS format_check
+FROM `neo-bank-customer-analysis.neo_bank.users`
+GROUP BY country
+ORDER BY user_count DESC, country;
+
+# Check account plan values and user counts by plan
+SELECT
+  plan,
+  UPPER(TRIM(plan)) AS normalized_plan,
+  COUNT(*) AS user_count
+FROM `neo-bank-customer-analysis.neo_bank.users`
+GROUP BY plan, normalized_plan
+ORDER BY user_count DESC, plan;
+
+# Check whether transaction user IDs match the users table
+SELECT
+  COUNT(*) AS total_transactions,
+  COUNTIF(t.user_id IS NULL) AS transactions_with_missing_user_id,
+  COUNTIF(t.user_id IS NOT NULL AND u.user_id IS NULL)
+    AS transactions_with_unmatched_user_id
+FROM `neo-bank-customer-analysis.neo_bank.transactions` AS t
+LEFT JOIN `neo-bank-customer-analysis.neo_bank.users` AS u
+  ON t.user_id = u.user_id;
+
+# Compare core-user rates by country and by account plan
+WITH signup_users AS (
+  SELECT
+    user_id,
+    country,
+    plan,
+    DATE_TRUNC(DATE(created_date), MONTH) AS signup_month
+  FROM `neo-bank-customer-analysis.neo_bank.users`
+  WHERE DATE(created_date) < DATE '2019-02-01'
+),
+monthly_activity AS (
+  SELECT DISTINCT
+    user_id,
+    DATE_TRUNC(DATE(created_date), MONTH) AS activity_month
+  FROM `neo-bank-customer-analysis.neo_bank.transactions`
+  WHERE DATE(created_date) < DATE '2019-05-01'
+    AND transactions_state = 'COMPLETED'
+    AND (
+      (direction = 'OUTBOUND'
+        AND transactions_type IN ('CARD_PAYMENT', 'TRANSFER', 'EXCHANGE', 'ATM'))
+      OR (direction = 'INBOUND' AND transactions_type = 'TOPUP')
+    )
+),
+user_activity AS (
+  SELECT
+    u.user_id,
+    u.country,
+    u.plan,
+    COUNT(a.activity_month) = 3 AS is_core_user
+  FROM signup_users AS u
+  LEFT JOIN monthly_activity AS a
+    ON u.user_id = a.user_id
+    AND a.activity_month BETWEEN DATE_ADD(u.signup_month, INTERVAL 1 MONTH)
+                             AND DATE_ADD(u.signup_month, INTERVAL 3 MONTH)
+  GROUP BY u.user_id, u.country, u.plan
+)
+SELECT
+  IF(GROUPING(country) = 0, 'Country', 'Plan') AS group_type,
+  COALESCE(country, plan) AS group_name,
+  COUNT(*) AS total_users,
+  COUNTIF(is_core_user) AS core_users,
+  ROUND(100 * SAFE_DIVIDE(COUNTIF(is_core_user), COUNT(*)), 2) AS core_user_pct
+FROM user_activity
+GROUP BY GROUPING SETS ((country), (plan))
+ORDER BY group_type, total_users DESC, group_name;
+
