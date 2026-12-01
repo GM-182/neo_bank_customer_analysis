@@ -1,0 +1,83 @@
+#Notification Table Cleaning Process
+
+#notification_Channel_Status_Reason
+
+-- 1. channel
+SELECT
+  channel,
+  COUNT(*) AS nb_notifications
+FROM `neo-bank-customer-analysis.neo_bank.notifications`
+GROUP BY channel
+ORDER BY nb_notifications DESC;
+
+-- 2. status
+SELECT
+  status,
+  COUNT(*) AS nb_notifications
+FROM `neo-bank-customer-analysis.neo_bank.notifications`
+GROUP BY status
+ORDER BY nb_notifications DESC;
+
+-- 3. reason
+SELECT
+  reason,
+  COUNT(*) AS nb_notifications
+FROM `neo-bank-customer-analysis.neo_bank.notifications`
+GROUP BY reason
+ORDER BY nb_notifications DESC;
+
+
+
+#notification_duplicate rows
+
+SELECT
+  user_id,
+  reason,
+  channel,
+  status,
+  created_date,
+  COUNT(*) AS nb_copies
+FROM `neo-bank-customer-analysis.neo_bank.notifications`
+GROUP BY user_id, reason, channel, status, created_date
+HAVING COUNT(*) > 1
+ORDER BY nb_copies DESC
+
+
+#notification_missing values
+
+SELECT
+  COUNT(*) AS total_rows,
+  COUNTIF(user_id IS NULL OR TRIM(user_id) = '') AS missing_user_id,
+  COUNTIF(created_date IS NULL) AS missing_created_date,
+  COUNTIF(channel IS NULL OR TRIM(channel) = '') AS missing_channel,
+  COUNTIF(status IS NULL OR TRIM(status) = '') AS missing_status,
+  COUNTIF(reason IS NULL OR TRIM(reason) = '') AS missing_reason
+FROM `neo-bank-customer-analysis.neo_bank.notifications`
+
+
+
+#notification_userid_leftjoin
+
+SELECT
+  COUNT(*) AS orphan_notifications,
+  COUNT(DISTINCT n.user_id) AS orphan_users
+FROM `neo-bank-customer-analysis.neo_bank.notifications` AS n
+LEFT JOIN `neo-bank-customer-analysis.neo_bank.users` AS u
+  ON n.user_id = u.user_id
+WHERE u.user_id IS NULL
+
+
+#notifications_timestamp diff
+
+SELECT
+  COUNT(*) AS notif_before_signup,
+  MAX(TIMESTAMP_DIFF(u.created_date, n.created_date, HOUR)) AS max_gap_hours,
+  AVG(TIMESTAMP_DIFF(u.created_date, n.created_date, HOUR)) AS avg_gap_hours,
+  MIN(TIMESTAMP_DIFF(u.created_date, n.created_date, HOUR)) AS min_gap_hours
+FROM `neo-bank-customer-analysis.neo_bank.notifications` AS n
+JOIN `neo-bank-customer-analysis.neo_bank.users` AS u
+  ON n.user_id = u.user_id
+WHERE n.created_date < u.created_date
+
+
+
