@@ -1,0 +1,189 @@
+-- Find objects in int with the four core-user columns
+SELECT table_name
+FROM `neo-bank-customer-analysis.int.INFORMATION_SCHEMA.COLUMNS`
+WHERE column_name IN (
+  'user_id',
+  'cohort_quarter',
+  'transactions_first_3_months',
+  'is_core_user'
+)
+GROUP BY table_name
+HAVING COUNT(DISTINCT column_name) = 4
+ORDER BY table_name;
+
+-- Check that the core-user view has one row per user.
+-- Verify the expected counts: 19,368 users, 9,137 core users, and 10,231 non-core users.
+SELECT
+  COUNT(*) AS total_rows,
+  COUNT(DISTINCT user_id) AS unique_users,
+  COUNTIF(is_core_user = TRUE) AS core_users,
+  COUNTIF(is_core_user = FALSE) AS non_core_users
+FROM `neo-bank-customer-analysis.int.core_users_2018`;
+
+-- Compare successful inbound top-ups in Days 0–89
+WITH per_user AS (
+  SELECT
+    c.user_id,
+    c.cohort_quarter,
+    c.is_core_user,
+    COUNT(t.user_id) AS top_up_count
+  FROM `neo-bank-customer-analysis.int.core_users_2018` AS c
+  LEFT JOIN `neo-bank-customer-analysis.int.Yao_Users_Cleaned` AS u
+    ON c.user_id = u.user_id
+  LEFT JOIN `neo-bank-customer-analysis.int.galen_transactions_clean` AS t
+    ON c.user_id = t.user_id
+    AND t.created_date >= u.created_date
+    AND DATE_DIFF(DATE(t.created_date), DATE(u.created_date), DAY)
+      BETWEEN 0 AND 89
+    AND t.transactions_type = 'TOPUP'
+    AND t.direction = 'INBOUND'
+    AND t.transactions_state = 'COMPLETED'
+  GROUP BY c.user_id, c.cohort_quarter, c.is_core_user
+)
+SELECT
+  cohort_quarter,
+  is_core_user,
+  COUNT(*) AS user_count,
+  COUNTIF(top_up_count > 0) AS users_who_topped_up,
+  ROUND(100 * SAFE_DIVIDE(COUNTIF(top_up_count > 0), COUNT(*)), 2)
+    AS pct_who_topped_up,
+  ROUND(AVG(top_up_count), 2) AS avg_top_ups_per_user
+FROM per_user
+GROUP BY cohort_quarter, is_core_user
+ORDER BY cohort_quarter, is_core_user DESC;
+
+-- Compare crypto unlock rates by signup cohort and core-user status
+SELECT
+  c.cohort_quarter,
+  c.is_core_user,
+  COUNT(*) AS user_count,
+  COUNTIF(u.user_settings_crypto_unlocked IN (0, 1)) AS users_with_known_status,
+  COUNTIF(u.user_settings_crypto_unlocked = 1) AS users_with_crypto_unlocked,
+  ROUND(
+    100 * SAFE_DIVIDE(
+      COUNTIF(u.user_settings_crypto_unlocked = 1),
+      COUNTIF(u.user_settings_crypto_unlocked IN (0, 1))
+    ),
+    2
+  ) AS pct_crypto_unlocked
+FROM `neo-bank-customer-analysis.int.core_users_2018` AS c
+LEFT JOIN `neo-bank-customer-analysis.int.Yao_Users_Cleaned` AS u
+  ON c.user_id = u.user_id
+GROUP BY c.cohort_quarter, c.is_core_user
+ORDER BY c.cohort_quarter, c.is_core_user DESC;
+
+-- Compare median and average in-app contact counts
+SELECT
+  c.cohort_quarter,
+  c.is_core_user,
+  COUNT(*) AS user_count,
+  COUNT(u.num_contacts) AS users_with_known_contact_count,
+  APPROX_QUANTILES(u.num_contacts, 100)[OFFSET(50)] AS median_contacts,
+  ROUND(AVG(u.num_contacts), 2) AS avg_contacts
+FROM `neo-bank-customer-analysis.int.core_users_2018` AS c
+LEFT JOIN `neo-bank-customer-analysis.int.Yao_Users_Cleaned` AS u
+  ON c.user_id = u.user_id
+GROUP BY c.cohort_quarter, c.is_core_user
+ORDER BY c.cohort_quarter, c.is_core_user DESC;
+
+-- Compare successful outbound card payments in Days 0–89
+WITH per_user AS (
+  SELECT
+    c.user_id,
+    c.cohort_quarter,
+    c.is_core_user,
+    COUNT(t.user_id) AS card_payment_count
+  FROM `neo-bank-customer-analysis.int.core_users_2018` AS c
+  LEFT JOIN `neo-bank-customer-analysis.int.Yao_Users_Cleaned` AS u
+    ON c.user_id = u.user_id
+  LEFT JOIN `neo-bank-customer-analysis.int.galen_transactions_clean` AS t
+    ON c.user_id = t.user_id
+    AND t.created_date >= u.created_date
+    AND DATE_DIFF(DATE(t.created_date), DATE(u.created_date), DAY)
+      BETWEEN 0 AND 89
+    AND t.transactions_type = 'CARD_PAYMENT'
+    AND t.direction = 'OUTBOUND'
+    AND t.transactions_state = 'COMPLETED'
+  GROUP BY c.user_id, c.cohort_quarter, c.is_core_user
+)
+SELECT
+  cohort_quarter,
+  is_core_user,
+  COUNT(*) AS user_count,
+  COUNTIF(card_payment_count > 0) AS users_who_paid_by_card,
+  ROUND(100 * SAFE_DIVIDE(COUNTIF(card_payment_count > 0), COUNT(*)), 2)
+    AS pct_who_paid_by_card,
+  ROUND(AVG(card_payment_count), 2) AS avg_card_payments_per_user
+FROM per_user
+GROUP BY cohort_quarter, is_core_user
+ORDER BY cohort_quarter, is_core_user DESC;
+
+-- Compare successful outbound transfers, ATM withdrawals, and exchanges
+WITH per_user AS (
+  SELECT
+    c.user_id,
+    c.cohort_quarter,
+    c.is_core_user,
+    COUNTIF(t.transactions_type = 'TRANSFER') > 0 AS sent_money,
+    COUNTIF(t.transactions_type = 'ATM') > 0 AS withdrew_cash,
+    COUNTIF(t.transactions_type = 'EXCHANGE') > 0 AS exchanged_currency
+  FROM `neo-bank-customer-analysis.int.core_users_2018` AS c
+  LEFT JOIN `neo-bank-customer-analysis.int.Yao_Users_Cleaned` AS u
+    ON c.user_id = u.user_id
+  LEFT JOIN `neo-bank-customer-analysis.int.galen_transactions_clean` AS t
+    ON c.user_id = t.user_id
+    AND t.created_date >= u.created_date
+    AND DATE_DIFF(DATE(t.created_date), DATE(u.created_date), DAY)
+      BETWEEN 0 AND 89
+    AND t.transactions_state = 'COMPLETED'
+    AND t.direction = 'OUTBOUND'
+    AND t.transactions_type IN ('TRANSFER', 'ATM', 'EXCHANGE')
+  GROUP BY c.user_id, c.cohort_quarter, c.is_core_user
+)
+SELECT
+  cohort_quarter,
+  is_core_user,
+  COUNT(*) AS user_count,
+  COUNTIF(sent_money) AS users_who_sent_money,
+  ROUND(100 * SAFE_DIVIDE(COUNTIF(sent_money), COUNT(*)), 2)
+    AS pct_who_sent_money,
+  COUNTIF(withdrew_cash) AS users_who_withdrew_cash,
+  ROUND(100 * SAFE_DIVIDE(COUNTIF(withdrew_cash), COUNT(*)), 2)
+    AS pct_who_withdrew_cash,
+  COUNTIF(exchanged_currency) AS users_who_exchanged_currency,
+  ROUND(100 * SAFE_DIVIDE(COUNTIF(exchanged_currency), COUNT(*)), 2)
+    AS pct_who_exchanged_currency
+FROM per_user
+GROUP BY cohort_quarter, is_core_user
+ORDER BY cohort_quarter, is_core_user DESC;
+
+-- Compare Month 4 retention using all transaction types and statuses
+WITH per_user AS (
+  SELECT
+    c.user_id,
+    c.cohort_quarter,
+    c.is_core_user,
+    COUNT(t.user_id) > 0 AS active_in_month_4
+  FROM `neo-bank-customer-analysis.int.core_users_2018` AS c
+  LEFT JOIN `neo-bank-customer-analysis.int.Yao_Users_Cleaned` AS u
+    ON c.user_id = u.user_id
+  LEFT JOIN `neo-bank-customer-analysis.int.galen_transactions_clean` AS t
+    ON c.user_id = t.user_id
+    AND DATE_DIFF(DATE(t.created_date), DATE(u.created_date), DAY)
+      BETWEEN 90 AND 119
+  GROUP BY c.user_id, c.cohort_quarter, c.is_core_user
+)
+SELECT
+  IF(
+    GROUPING(cohort_quarter) = 1,
+    'All cohorts',
+    CAST(cohort_quarter AS STRING)
+  ) AS cohort,
+  is_core_user,
+  COUNT(*) AS user_count,
+  COUNTIF(active_in_month_4) AS users_active_in_month_4,
+  ROUND(100 * SAFE_DIVIDE(COUNTIF(active_in_month_4), COUNT(*)), 2)
+    AS month_4_retention_pct
+FROM per_user
+GROUP BY GROUPING SETS ((cohort_quarter, is_core_user), (is_core_user))
+ORDER BY GROUPING(cohort_quarter), cohort, is_core_user DESC;
