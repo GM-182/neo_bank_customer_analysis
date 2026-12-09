@@ -29,4 +29,15 @@ To answer the business question, we broke it into four parts, one per team membe
 4. **Who are they?** The profile of core users compared with other users
 
 ## Tools
-BigQuery (SQL) · Looker Studio · GitHub · Trello
+BigQuery (SQL) · Looker Studio · GitHub · Trello · Python
+
+## Key findings
+
+
+
+## Business Recommendations
+
+
+
+
+
